@@ -1,0 +1,252 @@
+package realtimedashboard;
+import javafx.application.Application;
+import javafx.application.Platform;
+import javafx.scene.Scene;
+import javafx.scene.chart.LineChart;
+import javafx.scene.chart.NumberAxis;
+import javafx.scene.chart.XYChart;
+import javafx.scene.control.Button;
+import javafx.scene.control.Label;
+import javafx.scene.layout.VBox;
+import javafx.stage.FileChooser;
+import javafx.stage.Stage;
+import java.lang.management.ManagementFactory;
+import com.sun.management.OperatingSystemMXBean;
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.List;
+public class DashboardApp extends Application {
+    private Label cpuLabel;
+    private Label ramLabel;
+    private Label statusLabel;
+
+    private XYChart.Series<Number, Number> cpuSeries;
+    private XYChart.Series<Number, Number> ramSeries;
+
+    private OperatingSystemMXBean osBean;
+
+    private volatile boolean running = false;
+    private volatile boolean closed = false;
+
+    private int time = 0;
+
+    private Thread monitorThread;
+
+    private final List<String> csvRows = new ArrayList<>();
+
+    private final DateTimeFormatter formatter =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+
+    @Override
+    public void start(Stage stage) {
+
+        osBean = (OperatingSystemMXBean)
+                ManagementFactory.getOperatingSystemMXBean();
+
+        Label nameLabel = new Label("Name: YUVASREE.P");
+        Label regLabel =
+                new Label("Register Number: 2117250020533");
+
+        Label heading =
+                new Label("REAL-TIME SYSTEM MONITORING DASHBOARD");
+
+        cpuLabel = new Label("CPU Usage: 0.00%");
+        ramLabel = new Label("RAM Usage: 0.00%");
+        statusLabel = new Label("Status: Idle");
+
+        NumberAxis xAxis = new NumberAxis();
+        NumberAxis yAxis = new NumberAxis(0, 100, 10);
+
+        xAxis.setLabel("Time (Seconds)");
+        yAxis.setLabel("Usage (%)");
+
+        LineChart<Number, Number> chart =
+                new LineChart<>(xAxis, yAxis);
+
+        chart.setTitle("Live CPU and RAM Monitoring");
+
+        cpuSeries = new XYChart.Series<>();
+        cpuSeries.setName("CPU Usage");
+
+        ramSeries = new XYChart.Series<>();
+        ramSeries.setName("RAM Usage");
+
+        chart.getData().add(cpuSeries);
+        chart.getData().add(ramSeries);
+
+        Button startButton = new Button("Start");
+        Button pauseButton = new Button("Pause");
+        Button stopButton = new Button("Stop");
+        Button saveButton = new Button("Save CSV");
+
+        startButton.setOnAction(e -> {
+            running = true;
+            statusLabel.setText("Status: Monitoring");
+        });
+
+        pauseButton.setOnAction(e -> {
+            running = false;
+            statusLabel.setText("Status: Paused");
+        });
+
+        stopButton.setOnAction(e -> {
+            running = false;
+            time = 0;
+
+            cpuSeries.getData().clear();
+            ramSeries.getData().clear();
+
+            cpuLabel.setText("CPU Usage: 0.00%");
+            ramLabel.setText("RAM Usage: 0.00%");
+
+            statusLabel.setText("Status: Stopped");
+        });
+
+        saveButton.setOnAction(e -> saveCSV(stage));
+
+        VBox root = new VBox(12);
+
+        root.getChildren().addAll(
+                nameLabel,
+                regLabel,
+                heading,
+                cpuLabel,
+                ramLabel,
+                statusLabel,
+                chart,
+                startButton,
+                pauseButton,
+                stopButton,
+                saveButton
+        );
+
+        root.setStyle("-fx-padding: 20;");
+
+        Scene scene = new Scene(root, 900, 700);
+
+        stage.setTitle("Real-Time System Monitoring Dashboard");
+        stage.setScene(scene);
+        stage.show();
+
+        csvRows.add("Date and Time,CPU Usage (%),RAM Usage (%)");
+
+        monitorThread = new Thread(() -> {
+
+            while (!closed) {
+
+                if (running) {
+
+                    double cpu = osBean.getCpuLoad() * 100;
+
+                    if (cpu < 0) {
+                        cpu = 0;
+                    }
+
+                    long totalRAM = osBean.getTotalMemorySize();
+                    long freeRAM = osBean.getFreeMemorySize();
+
+                    long usedRAM = totalRAM - freeRAM;
+
+                    double ram = 0;
+
+                    if (totalRAM > 0) {
+                        ram = (usedRAM * 100.0) / totalRAM;
+                    }
+
+                    final double cpuValue = cpu;
+                    final double ramValue = ram;
+
+                    String dateTime =
+                            LocalDateTime.now().format(formatter);
+
+                    synchronized (csvRows) {
+                        csvRows.add(String.format(
+                                "%s,%.2f,%.2f",
+                                dateTime, cpuValue, ramValue));
+                    }
+
+                    Platform.runLater(() -> {
+
+                        time++;
+
+                        cpuLabel.setText(String.format(
+                                "CPU Usage: %.2f%%", cpuValue));
+
+                        ramLabel.setText(String.format(
+                                "RAM Usage: %.2f%%", ramValue));
+
+                        cpuSeries.getData().add(
+                                new XYChart.Data<>(time, cpuValue));
+
+                        ramSeries.getData().add(
+                                new XYChart.Data<>(time, ramValue));
+
+                        if (cpuSeries.getData().size() > 30) {
+                            cpuSeries.getData().remove(0);
+                            ramSeries.getData().remove(0);
+                        }
+                    });
+                }
+
+                try {
+                    Thread.sleep(1000);
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+
+        });
+
+        monitorThread.setDaemon(true);
+        monitorThread.start();
+
+        stage.setOnCloseRequest(e -> {
+            closed = true;
+            running = false;
+            monitorThread.interrupt();
+        });
+    }
+
+    private void saveCSV(Stage stage) {
+
+        FileChooser chooser = new FileChooser();
+
+        chooser.setTitle("Save Monitoring Data");
+
+        chooser.setInitialFileName("SystemMonitoring.csv");
+
+        chooser.getExtensionFilters().add(
+                new FileChooser.ExtensionFilter(
+                        "CSV Files", "*.csv"));
+
+        File file = chooser.showSaveDialog(stage);
+
+        if (file != null) {
+
+            try {
+                synchronized (csvRows) {
+                    Files.write(
+                            file.toPath(),
+                            csvRows,
+                            StandardCharsets.UTF_8
+                    );
+                }
+
+                statusLabel.setText("Status: CSV Saved Successfully");
+            } catch (IOException ex) {
+                statusLabel.setText("Status: CSV Save Failed");
+                ex.printStackTrace();
+            }
+        }
+    }
+
+    public static void main(String[] args) {
+        launch(args);
+    }
+}
